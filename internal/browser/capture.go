@@ -628,30 +628,31 @@ const recordJS = `() => {
   //     （说明它是用户点击后才打开的）→ 弹层
   // seenAt 用 WeakMap 记录每个定位容器「第一次被看到可见」的时刻，
   // 在每次 mousedown / click 的 capture 阶段刷新。
-  const layerSeenAt = new WeakMap();
-  const isShown = (e) => {
-    const cs = getComputedStyle(e);
-    return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0 && !e.hidden;
-  };
-  // scanLayers 刷新「定位容器首次可见时间」。
-  // 性能：只对本次事件的 target 及其祖先链做标记（O(深度)），
-  // 外加对 body 直接子级做一次扫描（portal 弹层挂在这里），
-  // 避免对整页元素逐个 getComputedStyle。
+  // layerShownAt 记录「某定位容器最近一次变为可见」的时刻（不是首次）。
+  // 隐藏→可见的转变才更新，因此能准确反映「它是什么时候被打开的」。
+  const layerShownAt = new WeakMap();
+  const layerWasShown = new WeakMap();
+  // scanLayers 刷新各定位容器的可见状态与「变为可见」的时间。
+  // 性能：只扫事件 target 祖先链 + body 直接子级（portal 弹层）。
+  // 每个元素只取一次 getComputedStyle。
   const scanLayers = (target) => {
     const now = Date.now();
     const visit = (e) => {
       if (!e || e.nodeType !== 1) return;
       const cs = getComputedStyle(e);
       if (cs.position !== 'absolute' && cs.position !== 'fixed') return;
-      if (!isShown(e)) { layerSeenAt.delete(e); return; }
-      if (!layerSeenAt.has(e)) layerSeenAt.set(e, now);
+      const shown = cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0 && !e.hidden;
+      const was = !!layerWasShown.get(e);
+      if (shown && !was) {
+        // 由隐藏变可见：记录「刚被打开」的时刻
+        layerShownAt.set(e, now);
+      }
+      layerWasShown.set(e, shown);
     };
-    // target 祖先链
     let cur = target;
     while (cur && cur !== document.documentElement) { visit(cur); cur = cur.parentElement; }
-    // body 直接子级（portal 弹层）
     const kids = document.body ? document.body.children : [];
-    for (let i = 0; i < kids.length && i < 300; i++) visit(kids[i]);
+    for (let i = 0; i < kids.length && i < 200; i++) visit(kids[i]);
   };
   const popupKind = (layer) => {
     const cls = String(layer.className || '');
@@ -659,9 +660,9 @@ const recordJS = `() => {
     if (/dropdown|popover|popup|select|picker|options|combo|listbox|popper/i.test(cls) ||
         /listbox|menu|dialog/i.test(role)) return 'dropdown';
     if (layer.parentElement === document.body) return 'portal';
-    // 首次可见时间晚于最近一次点击 → 点击后才打开
-    const seen = layerSeenAt.get(layer);
-    if (seen && lastClickAt && seen >= lastClickAt) return 'opened';
+    // 最近 5 秒内才变为可见 → 是用户点击后才打开的弹层
+    const shownAt = layerShownAt.get(layer);
+    if (shownAt && Date.now() - shownAt < 5000) return 'opened';
     return '';
   };
   // optionRule 判断元素是否是「候选选项」。

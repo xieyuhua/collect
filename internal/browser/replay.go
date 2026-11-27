@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -233,30 +232,43 @@ func (r *Replayer) Do(s model.UIStep) error {
 				return nil
 			}
 		}
-		// 脚本兜底（主页面与 iframe 都适用）：与工作台「JS 复现」行为一致——
-		// 原生 querySelector 能命中的元素，说明它在 DOM 里，只是 rod 的
-		// Element 定位（可见性/JIT 校验）没拿到，直接 el.click() 通常有效。
-		// 这能救活动态渲染、被遮挡、或尺寸为 0 的节点（如分页器的 span）。
+		// 脚本兜底（主页面与 iframe 都适用）：rod 的 Element 定位要求元素
+		// 可见且尺寸大于 0，动态渲染/被遮挡/零尺寸的节点（如分页器里的 span）
+		// 会定位失败，但原生 querySelector 能命中。
+		// 优先用真实鼠标点击（按元素中心坐标），失败再退化为 JS click。
 		if strings.TrimSpace(s.Selector) != "" {
+			// 兜底目标文档：显式 frame 时用进入后的 p；否则在主页面上重试。
 			fp := p
-			if el != nil && el.Page() != nil {
-				fp = el.Page()
-			}
-			// 轮询最多 8 秒：分页器等控件常在数据返回后才被渲染出来，
-			// 前面步骤的异步请求可能还没完成（element() 的超时未必覆盖到）。
 			deadline := time.Now().Add(8 * time.Second)
 			for {
-				clicked := false
+				hit := false
 				if res, e := fp.Eval(`(sel) => {
 					let node = null;
-					try { node = document.querySelector(sel); } catch (e) { return false; }
-					if (!node) return false;
-					try { node.scrollIntoView({block:'center'}); } catch (e) {}
-					try { node.click(); return true; } catch (e) { return false; }
-				}`, s.Selector); e == nil && res != nil && res.Value.Bool() {
-					clicked = true
+					try { node = document.querySelector(sel); } catch (e) { return null; }
+					if (!node) return null;
+					try { node.scrollIntoView({block:'center', inline:'center'}); } catch (e) {}
+					const r = node.getBoundingClientRect();
+					return { x: r.left + r.width / 2, y: r.top + r.height / 2, hasBox: r.width > 0 && r.height > 0 };
+				}`, s.Selector); e == nil && res != nil && !res.Value.Nil() {
+					m := res.Value.Map()
+					hasBox := m["hasBox"].Bool()
+					if hasBox {
+						// 有尺寸：真实鼠标点击（最接近用户操作）
+						cx, cy := m["x"].Num(), m["y"].Num()
+						if e2 := fp.Mouse.MoveTo(proto.NewPoint(cx, cy)); e2 == nil {
+							if e3 := fp.Mouse.Click(proto.InputMouseButtonLeft, 1); e3 == nil {
+								hit = true
+							}
+						}
+					}
+					if !hit {
+						// 零尺寸/被遮挡：退化为 JS click
+						if r2, e2 := fp.Eval(`(sel) => { try { const n = document.querySelector(sel); if (!n) return false; n.click(); return true; } catch (e) { return false; } }`, s.Selector); e2 == nil && r2 != nil && r2.Value.Bool() {
+							hit = true
+						}
+					}
 				}
-				if clicked {
+				if hit {
 					time.Sleep(150 * time.Millisecond)
 					return nil
 				}
@@ -274,7 +286,6 @@ func (r *Replayer) Do(s model.UIStep) error {
 				const hash = (sel.match(/^#([\w-]+)/) || [])[1];
 				if (hash) {
 					out.idExists = !!document.getElementById(hash);
-					// 打印同前缀的兄弟节点，帮助判断结构是否变化
 					const root = document.getElementById(hash);
 					if (root) out.sample = Array.from(root.children).slice(0, 5).map(c => c.tagName.toLowerCase() + (c.id ? '#'+c.id : '') + (c.className ? '.'+String(c.className).split(' ')[0] : ''));
 					else out.sample = Array.from(document.querySelectorAll('#' + hash + ' *')).slice(0, 5).map(c => c.tagName.toLowerCase());
@@ -282,7 +293,11 @@ func (r *Replayer) Do(s model.UIStep) error {
 				return JSON.stringify(out);
 			}`, s.Selector); e == nil && res != nil {
 				if r.Log != nil {
-					r.Log.Warn("ui", "第 %s 步定位诊断: %s（选择器: %s）", s.Desc, res.Value.Str(), s.Selector)
+					desc := s.Desc
+					if desc == "" {
+						desc = s.Action + " " + s.Selector
+					}
+					r.Log.Warn("ui", "步骤「%s」定位诊断: %s（选择器: %s）", desc, res.Value.Str(), s.Selector)
 				}
 			}
 		}
@@ -374,26 +389,37 @@ func (r *Replayer) doPress(p *rod.Page, s model.UIStep) error {
 	if ep := el.Page(); ep != nil {
 		target = ep
 	}
+	// 若元素是在 iframe 里自动找到的（未显式配 Frame），脚本兜底必须在同一个
+	// iframe 文档里用「去掉 iframe 前缀」的选择器，否则 querySelector 落空。
+	scriptStep := s
+	if r.lastAutoFrame != "" && strings.TrimSpace(s.Frame) == "" {
+		scriptStep.Selector = stripFramePrefix(s.Selector, r.lastAutoFrame)
+	}
 	before := r.domAndReqSig(target)
+	beforeReq := r.reqCount()
 	if err := target.Keyboard.Press(key); err != nil {
-		if r.pressByScript(target, s) {
+		if r.pressByScript(target, scriptStep) {
 			return nil
 		}
 		return err
 	}
-	// 给页面一点反应时间，然后判断是否有变化
-	time.Sleep(400 * time.Millisecond)
-	if r.domAndReqSig(target) == before {
+	// 给页面一点反应时间，然后判断是否有变化：
+	// DOM 指纹变化 或 新增了网络请求，都算「有反应」（查询往往只发请求、
+	// DOM 要等响应回来才变，只看 DOM 会误判成无反应而重复触发）。
+	time.Sleep(500 * time.Millisecond)
+	changed := r.domAndReqSig(target) != before || r.reqCount() > beforeReq
+	if !changed {
 		// 页面毫无反应：补一次脚本派发（含表单提交 / 相邻查询按钮）
-		if r.pressByScript(target, s) {
+		if r.pressByScript(target, scriptStep) {
 			return nil
 		}
 	}
 	return nil
 }
 
-// domAndReqSig 返回当前文档的轻量指纹（可见文本长度 + 行数 + 请求数），
-// 用于判断一次按键/点击是否引起页面变化。
+// domAndReqSig 返回当前文档的轻量指纹（可见文本长度 + 元素数）。
+// 刻意不包含网络请求数：页面常驻的轮询/心跳会让请求数持续变化，
+// 那样指纹永远不同，会导致「页面无反应」的判定永远不成立、兜底从不触发。
 func (r *Replayer) domAndReqSig(p *rod.Page) string {
 	res, err := p.Eval(`() => {
 		const body = document.body;
@@ -402,11 +428,15 @@ func (r *Replayer) domAndReqSig(p *rod.Page) string {
 	if err != nil || res == nil {
 		return ""
 	}
-	reqs := 0
-	if r.Rec != nil {
-		reqs = len(r.Rec.Requests())
+	return res.Value.Str()
+}
+
+// reqCount 返回 recorder 已捕获的请求数（用于判断按键是否触发了网络请求）
+func (r *Replayer) reqCount() int {
+	if r.Rec == nil {
+		return 0
 	}
-	return res.Value.Str() + "|" + strconv.Itoa(reqs)
+	return len(r.Rec.Requests())
 }
 
 // pressByScript 在目标文档里派发完整键盘事件；Enter 再补表单提交或
