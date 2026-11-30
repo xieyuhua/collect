@@ -3,12 +3,21 @@
   "data_dir": "E:\\workspace\\biaoge\\collect\\bin\\data",
   "browser": {
     "bin_path": "",
-    "headless": true,
+    "headless": false,
     "proxy": "",
     "download_host": "npm",
     "custom_host": "",
     "revision": 0,
-    "no_sandbox": false
+    "no_sandbox": false,
+    "session_mode": "isolated",
+    "profile_dir": "",
+    "user_agent": "",
+    "accept_language": "",
+    "platform": "",
+    "timezone": "",
+    "width": 1440,
+    "height": 960,
+    "extra_args": []
   },
   "max_body_kb": 256,
   "proxy": "",
