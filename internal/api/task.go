@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"collect/internal/model"
+	"collect/internal/scheduler"
 
 	"github.com/gin-gonic/gin"
 )
@@ -72,10 +73,28 @@ func (p *taskPayload) apply(t *model.Task) error {
 	if p.ScheduleType == "" {
 		p.ScheduleType = "manual"
 	}
-	t.ScheduleType = p.ScheduleType
+	// 调度方式白名单 + 配置校验：避免「填了 Cron 但方式还是手动」
+	// 导致任务永远不会被定时触发（界面不会报错，用户以为配好了）。
+	t.ScheduleType = strings.ToLower(strings.TrimSpace(p.ScheduleType))
+	switch t.ScheduleType {
+	case "manual", "cron", "interval":
+	default:
+		return errors.New("调度方式必须是 manual / cron / interval")
+	}
 	t.CronExpr = strings.TrimSpace(p.Cron)
 	t.IntervalSec = p.IntervalSec
 	t.TimeoutSec = p.TimeoutSec
+	if t.ScheduleType == "cron" {
+		if t.CronExpr == "" {
+			return errors.New("调度方式选择了 Cron，但 Cron 表达式为空")
+		}
+		if err := scheduler.ValidateCron(t.CronExpr); err != nil {
+			return err
+		}
+	}
+	if t.ScheduleType == "interval" && t.IntervalSec < 5 {
+		return errors.New("调度方式选择了固定间隔，间隔秒数至少 5 秒")
+	}
 	switch strings.ToLower(strings.TrimSpace(p.SessionMode)) {
 	case "", "inherit", "default":
 		t.SessionMode = ""

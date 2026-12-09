@@ -33,7 +33,10 @@ func New(db *gorm.DB, engine *collector.Engine, log *applog.Logger) *Scheduler {
 	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 	return &Scheduler{
 		db: db, engine: engine, log: log,
-		c:      cron.New(cron.WithParser(parser), cron.WithChain(cron.SkipIfStillRunning(cron.DefaultLogger))),
+		// 不使用 cron.SkipIfStillRunning：它会在上一次运行未结束时静默丢弃本次
+		// 触发（只打到 cron 默认 logger，应用日志与运行记录里都看不到），
+		// 表现就是「定时不执行」。改为在回调里判断并记录明确日志。
+		c:      cron.New(cron.WithParser(parser)),
 		entry:  map[uint]cron.EntryID{},
 		jentry: map[uint]cron.EntryID{},
 	}
@@ -91,9 +94,13 @@ func (s *Scheduler) Reload(t *model.Task) {
 		return
 	}
 	taskID := t.ID
+	taskName := t.Name
 	entryID, err := s.c.AddFunc(expr, func() {
+		s.log.Info("scheduler", "定时任务「%s」(%d) 触发（%s）", taskName, taskID, expr)
 		if _, err := s.engine.Start(taskID, "cron"); err != nil {
-			s.log.Warn("scheduler", "定时任务 %d 触发失败: %v", taskID, err)
+			// 常见原因：上一次运行还没结束 / 任务被删除 / 任务被停用。
+			// 明确记录到应用日志，避免「定时看起来没执行」却查不到原因。
+			s.log.Warn("scheduler", "定时任务「%s」(%d) 触发失败: %v；本次触发已跳过", taskName, taskID, err)
 		}
 	})
 	if err != nil {

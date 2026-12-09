@@ -139,7 +139,14 @@
                   <div v-if="t.remark" class="hint">{{ t.remark }}</div>
                 </td>
                 <td><span class="tag" :class="modeTag(t.mode).cls">{{ modeTag(t.mode).text }}</span></td>
-                <td>{{ scheduleText(t) }}<div class="hint" v-if="t.next_run">下次 {{ fmt(t.next_run) }}</div></td>
+                <td>{{ scheduleText(t) }}
+                  <div class="hint" v-if="t.next_run">下次 {{ fmt(t.next_run) }}</div>
+                  <div class="hint" v-else-if="t.enabled && t.schedule_type && t.schedule_type !== 'manual'" style="color:#c43239">
+                    未排入调度：请检查 Cron 表达式 / 间隔秒数
+                  </div>
+                  <div class="hint" v-else-if="!t.enabled" style="color:#b45309">任务已停用，不会自动执行</div>
+                  <div class="hint" v-else-if="t.schedule_type === 'manual'">仅手动运行</div>
+                </td>
                 <td>
                   <span v-if="t.running" class="tag blue">运行中</span>
                   <span v-else class="tag" :class="statusTag(t.last_status).cls">{{ statusTag(t.last_status || '').text }}</span>
