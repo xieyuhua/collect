@@ -795,7 +795,7 @@ func (c *runCtx) runUI() error {
 		return err
 	}
 	defer cleanup()
-	page, err := browser.NewPage(b, 30*time.Second)
+	page, err := browser.NewPage(b, 60*time.Second)
 	if err != nil {
 		return err
 	}
@@ -1666,7 +1666,7 @@ func (c *runCtx) runHybrid() error {
 	if err != nil {
 		return err
 	}
-	page, err := browser.NewPage(b, 30*time.Second)
+	page, err := browser.NewPage(b, 60*time.Second)
 	if err != nil {
 		cleanup()
 		return err

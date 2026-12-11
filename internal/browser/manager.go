@@ -502,10 +502,18 @@ func (m *Manager) launch(headless bool, incognito bool, mode string) (*rod.Brows
 	}
 	l := launcher.New().
 		Bin(bin).
-		Headless(headless).
 		Leakless(false).
 		Set("disable-blink-features", "AutomationControlled").
 		Set("window-size", fmt.Sprintf("%d,%d", width, height))
+	// 无头模式必须用「新版无头」(--headless=new)。Chromium 112+ 的旧 --headless
+	// 已废弃，在容器/精简发行版里会直接挂起：进程在但不监听 CDP，导致
+	// Target.createTarget 永远不返回、卡在「运行中」。新版无头稳定可用。
+	if headless {
+		l = l.HeadlessNew(true)
+	}
+	// 容器/无 GPU 环境下 GPU 与 EGL 初始化失败会导致渲染进程挂起，进而
+	// 页面创建超时。禁用 GPU 后 Chromium 自动走软件渲染。
+	l = l.Set("disable-gpu")
 	// 指纹：UA / 语言在启动参数层面设置，保证新开的标签页、弹窗也一致
 	if ua := strings.TrimSpace(br.UserAgent); ua != "" {
 		l = l.Set("user-agent", ua)

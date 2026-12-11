@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,11 +98,24 @@ func (m *Manager) Start(rawURL, mode string) (*Session, error) {
 	if mode != "ui" && mode != "hybrid" && mode != "api" {
 		mode = "api"
 	}
-	b, cleanup, err := m.bm.Launch(false, false)
-	if err != nil {
-		return nil, err
+	// 工作台通常需要有头浏览器（用户实时操作）。但在容器 / 无显示环境
+	// （Linux 且没有 DISPLAY）没有 X server，有头启动会直接失败。
+	// 此时降级为无头：录制仍能进行，只是没有可见窗口。
+	headful := true
+	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+		headful = false
 	}
-	page, err := browser.NewPage(b, 30*time.Second)
+	b, cleanup, err := m.bm.Launch(!headful, false)
+	if err != nil {
+		// 有头失败再退回无头兜一次（例如 DISPLAY 存在但 X 不可用）
+		if headful {
+			b, cleanup, err = m.bm.Launch(true, false)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	page, err := browser.NewPage(b, 60*time.Second)
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("创建页面失败: %w", err)
