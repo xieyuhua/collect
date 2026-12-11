@@ -22,7 +22,6 @@ import (
 	"collect/internal/notify"
 
 	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/proto"
 	"gorm.io/gorm"
 )
 
@@ -796,7 +795,7 @@ func (c *runCtx) runUI() error {
 		return err
 	}
 	defer cleanup()
-	page, err := b.Page(proto.TargetCreateTarget{})
+	page, err := browser.NewPage(b, 30*time.Second)
 	if err != nil {
 		return err
 	}
@@ -1667,7 +1666,7 @@ func (c *runCtx) runHybrid() error {
 	if err != nil {
 		return err
 	}
-	page, err := b.Page(proto.TargetCreateTarget{})
+	page, err := browser.NewPage(b, 30*time.Second)
 	if err != nil {
 		cleanup()
 		return err

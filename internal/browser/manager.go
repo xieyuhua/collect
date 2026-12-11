@@ -28,11 +28,11 @@ type Manager struct {
 	cfg *config.Config
 	log *applog.Logger
 
-	mu         sync.Mutex
+	mu          sync.Mutex
 	downloading bool
-	lastErr    string
-	binPath    string
-	source     string
+	lastErr     string
+	binPath     string
+	source      string
 }
 
 // 浏览器会话模式：isolated（默认）每次全新无痕；shared 所有运行共用一个持久化用户目录
@@ -88,6 +88,31 @@ func sessionBusy(dir string) bool {
 
 func NewManager(cfg *config.Config, log *applog.Logger) *Manager {
 	return &Manager{cfg: cfg, log: log}
+}
+
+// NewPage 带超时地创建一个新标签页。
+// rod 的 b.Page() 使用浏览器默认（Background）上下文，没有超时；
+// 在容器/资源受限环境里 Target.createTarget 的 CDP 响应可能一直不回来，
+// 会让整个运行永久卡在「运行中」。这里用独立 goroutine + 超时兜住。
+func NewPage(b *rod.Browser, timeout time.Duration) (*rod.Page, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	type result struct {
+		page *rod.Page
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		p, err := b.Page(proto.TargetCreateTarget{})
+		ch <- result{page: p, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.page, r.err
+	case <-time.After(timeout):
+		return nil, fmt.Errorf("创建浏览器页面超时（%s），请检查浏览器内核是否正常（容器内需 --no-sandbox）", timeout)
+	}
 }
 
 // SessionMode 返回全局会话模式

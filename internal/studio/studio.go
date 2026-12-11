@@ -18,7 +18,6 @@ import (
 	"collect/internal/model"
 
 	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/proto"
 	"github.com/google/uuid"
 )
 
@@ -101,7 +100,7 @@ func (m *Manager) Start(rawURL, mode string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	page, err := b.Page(proto.TargetCreateTarget{})
+	page, err := browser.NewPage(b, 30*time.Second)
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("创建页面失败: %w", err)
