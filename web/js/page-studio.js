@@ -99,6 +99,10 @@
       const keyword = C.ref('');
       const selReq = C.ref('');
       const starting = C.ref(false);
+      // 内嵌录制桌面（网页 VNC）。服务端未启用虚拟显示时 vnc.enabled=false，
+      // 届时给出提示（例如在 Windows/本机运行时浏览器窗口会直接弹出，无需此面板）。
+      const vnc = C.reactive({ enabled: false, url: '' });
+      const vncHint = C.ref('');
       const candidates = C.reactive([]);
       const draftKw = C.ref('');
       const draft = C.reactive({
@@ -138,8 +142,22 @@
         timer = setInterval(refreshCapture, 1600);
       }
 
+      async function loadVNC() {
+        try {
+          const d = await C.api('/studio/vnc');
+          vnc.enabled = !!(d && d.enabled);
+          vnc.url = (d && d.url) || '';
+          if (!vnc.enabled) {
+            vncHint.value = '当前为无界面运行方式：启动录制后浏览器窗口在本机弹出（本机运行）或不可见（服务器未启用虚拟显示）。服务器请在容器中部署以使用内嵌录制桌面。';
+          } else {
+            vncHint.value = '';
+          }
+        } catch (e) { /* 旧版本后端无此接口：静默 */ }
+      }
+
       Vue.onMounted(async function () {
         await loadSessions();
+        await loadVNC();
         // 录制中会话的时长需要实时变化，列表定时刷新
         sessionTimer = setInterval(loadSessions, 5000);
         if (studioId.value) { await refreshCapture(); startPolling(); }
@@ -450,6 +468,7 @@
         diagnostics: diagnostics, showDiag: showDiag,
         draftNotes: draftNotes,
         jsonOnly: jsonOnly, keyword: keyword, selReq: selReq, starting: starting, draft: draft, form: form,
+        vnc: vnc, vncHint: vncHint,
         filtered: filtered, jsonReqs: jsonReqs, candidates: candidates, draftKw: draftKw,
         filteredCands: filteredCands, selectedCount: selectedCount,
         toggleCand: toggleCand, candChecked: candChecked, selectAllCands: selectAllCands, clearCands: clearCands,
@@ -484,9 +503,22 @@
               <button class="btn primary" data-act="studio-start" :disabled="starting" @click="start">{{ starting ? '正在启动浏览器…' : '启动浏览器并开始录制' }}</button>
             </div>
             <p class="hint" style="margin-top:12px">
-              会打开一个独立 Chrome 窗口（有头模式）。请在窗口里完成登录、翻页等操作，本页面会实时显示捕获的请求与页面动作。
-              完成后点击「生成任务草稿」。
+              会在<b>下方内嵌的录制桌面</b>打开浏览器（服务器部署时），直接在那里完成登录、翻页等操作；
+              本页面会实时显示捕获的请求与页面动作。完成后点击「生成任务草稿」。
             </p>
+            <!-- 内嵌录制桌面（网页 VNC）：仅当服务端启用了虚拟显示时显示 -->
+            <div v-if="vnc.enabled" style="margin-top:14px">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+                <b>录制桌面</b>
+                <span class="hint">
+                  <a :href="vnc.url" target="_blank" rel="noopener">在新窗口打开</a>
+                </span>
+              </div>
+              <iframe v-if="vnc.url" :src="vnc.url" data-act="vnc-frame"
+                      style="width:100%;height:520px;border:1px solid #334155;border-radius:8px;background:#000"></iframe>
+              <p class="hint">在这个画面里操作浏览器。若显示「连接中」请稍等几秒；空白则点「在新窗口打开」。</p>
+            </div>
+            <p v-else-if="vncHint" class="hint" style="margin-top:10px;color:#b45309">{{ vncHint }}</p>
           </div>
         </div>
 

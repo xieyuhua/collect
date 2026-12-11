@@ -105,10 +105,17 @@ func (m *Manager) Start(rawURL, mode string) (*Session, error) {
 	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		headful = false
 	}
+	if m.log != nil {
+		m.log.Info("studio", "录制工作台浏览器模式: headful=%v（GOOS=%s DISPLAY=%q）", headful, runtime.GOOS, os.Getenv("DISPLAY"))
+	}
 	b, cleanup, err := m.bm.Launch(!headful, false)
 	if err != nil {
-		// 有头失败再退回无头兜一次（例如 DISPLAY 存在但 X 不可用）
+		// 有头失败再退回无头兜一次（例如 DISPLAY 存在但 X 不可用）。
+		// 必须记录原因：否则用户只看到「录制窗口没出现」，无从判断是走了无头兜底。
 		if headful {
+			if m.log != nil {
+				m.log.Warn("studio", "有头浏览器启动失败（将退回无头，录制桌面不可见）: %v", err)
+			}
 			b, cleanup, err = m.bm.Launch(true, false)
 		}
 		if err != nil {

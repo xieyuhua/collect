@@ -20,11 +20,14 @@
 #   ./deploy/docker-run.sh all                   # setup + start 一步到位
 #
 # 环境变量：
-#   APP_DIR     独立目录（默认 ./collect-app）
-#   IMAGE       镜像名（默认 collect:latest）
-#   PORT        默认端口映射（默认 8686:8686）
-#   REGISTRY    Docker Hub 镜像源前缀，国内网络可设 docker.m.daocloud.io/library
-#   GOPROXY     Go 模块代理，国内网络可设 https://goproxy.cn,direct
+#   APP_DIR      独立目录（默认 ./collect-app）
+#   IMAGE        镜像名（默认 collect:latest）
+#   PORT         平台端口映射（默认 8686:8686）
+#   VNC_PORT     录制桌面端口映射（默认 6080:6080）
+#   ENABLE_VNC   1=开启网页 VNC 录制（默认），0=关闭
+#   VNC_PASSWORD VNC 访问密码（留空=无密码）
+#   REGISTRY     Docker Hub 镜像源前缀，国内网络可设 docker.m.daocloud.io/library
+#   GOPROXY      Go 模块代理，国内网络可设 https://goproxy.cn,direct
 set -euo pipefail
 
 REGISTRY="${REGISTRY:-}"
@@ -46,6 +49,7 @@ fi
 APP_DIR="${APP_DIR:-$REPO_ROOT/collect-app}"
 IMAGE="${IMAGE:-collect:latest}"
 PORT="${PORT:-8686:8686}"
+VNC_PORT="${VNC_PORT:-6080:6080}"
 CONTAINER="collect"
 
 log()  { echo "[docker-run] $*"; }
@@ -102,20 +106,26 @@ cmd_start() {
   fi
   # 清理上次异常退出留下的停止容器
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  log "启动容器 $CONTAINER（端口 $PORT，数据目录 $APP_DIR/data）"
+  log "启动容器 $CONTAINER（平台端口 $PORT，录制桌面 $VNC_PORT，数据目录 $APP_DIR/data）"
   docker run -d \
     --name "$CONTAINER" \
     --restart unless-stopped \
     -p "$PORT" \
+    -p "$VNC_PORT" \
+    --shm-size=1g \
     -v "$APP_DIR/data:/app/data" \
     -e TZ=Asia/Shanghai \
+    -e "ENABLE_VNC=${ENABLE_VNC:-1}" \
+    -e "VNC_PASSWORD=${VNC_PASSWORD:-}" \
+    -e "VNC_GEOMETRY=${VNC_GEOMETRY:-1440x960x24}" \
     --health-cmd "wget -qO- http://127.0.0.1:8686/api/health >/dev/null 2>&1 || exit 1" \
     --health-interval 30s \
     --health-timeout 5s \
     --health-retries 3 \
     --health-start-period 20s \
     "$IMAGE" >/dev/null
-  log "已启动。浏览器访问 http://<主机IP>:${PORT%%:*}"
+  log "已启动。平台界面 http://<主机IP>:${PORT%%:*}"
+  log "录制桌面 http://<主机IP>:${VNC_PORT%%:*}/vnc.html?autoconnect=1&resize=scale"
 }
 
 cmd_stop() {

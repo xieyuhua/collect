@@ -62,6 +62,7 @@ func (s *Server) Router() *gin.Engine {
 	{
 		st.POST("/sessions", s.studioStart)
 		st.GET("/sessions", s.studioList)
+		st.GET("/vnc", s.studioVNC)
 		st.GET("/sessions/:id/capture", s.studioCapture)
 		st.GET("/sessions/:id/requests/:reqId", s.studioRequest)
 		st.POST("/sessions/:id/stop", s.studioStop)

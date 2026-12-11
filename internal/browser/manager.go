@@ -510,10 +510,17 @@ func (m *Manager) launch(headless bool, incognito bool, mode string) (*rod.Brows
 	// Target.createTarget 永远不返回、卡在「运行中」。新版无头稳定可用。
 	if headless {
 		l = l.HeadlessNew(true)
+		// 无 GPU 环境下 GPU/EGL 初始化失败会让渲染进程挂起，导致页面创建超时；
+		// 无头模式禁用 GPU 后走软件渲染，稳定可用。
+		// 注意：有头模式（如容器内 VNC 录制）绝不能加 --disable-gpu，
+		// 否则窗口能创建但画面不渲染（全黑）。
+		l = l.Set("disable-gpu")
+	} else {
+		// 关键：rod 的 launcher.New() 默认带 --headless。有头模式必须显式删除，
+		// 否则浏览器仍以无头方式运行（窗口不会显示到 X 显示/VNC 桌面上），
+		// 之前「录制工作台看不到浏览器窗口」正是这个原因。
+		l = l.Delete(flags.Headless)
 	}
-	// 容器/无 GPU 环境下 GPU 与 EGL 初始化失败会导致渲染进程挂起，进而
-	// 页面创建超时。禁用 GPU 后 Chromium 自动走软件渲染。
-	l = l.Set("disable-gpu")
 	// 指纹：UA / 语言在启动参数层面设置，保证新开的标签页、弹窗也一致
 	if ua := strings.TrimSpace(br.UserAgent); ua != "" {
 		l = l.Set("user-agent", ua)

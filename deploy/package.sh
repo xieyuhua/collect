@@ -71,10 +71,17 @@ services:
     restart: unless-stopped
     ports:
       - "\${COLLECT_PORT:-8686}:8686"
+      - "\${VNC_PORT:-6080}:6080"
     volumes:
       - ./data:/app/data
     environment:
       - TZ=Asia/Shanghai
+      # 录制工作台的网页桌面（VNC）。ENABLE_VNC=0 可关闭。
+      - ENABLE_VNC=\${ENABLE_VNC:-1}
+      - VNC_PASSWORD=\${VNC_PASSWORD:-}
+      - VNC_GEOMETRY=\${VNC_GEOMETRY:-1440x960x24}
+    # 录制用的有头 Chromium 需要较大的 /dev/shm，避免渲染进程被内核杀掉
+    shm_size: "1g"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8686/api/health >/dev/null 2>&1 || exit 1"]
       interval: 30s
@@ -123,7 +130,8 @@ mkdir -p data
 echo "[load] 完成。启动："
 echo "  docker compose up -d          # 需要已安装 docker compose 插件"
 echo "  或旧版：docker-compose up -d"
-echo "  访问: http://<服务器IP>:\${COLLECT_PORT:-8686}"
+echo "  平台界面: http://<服务器IP>:\${COLLECT_PORT:-8686}"
+echo "  录制桌面: http://<服务器IP>:\${VNC_PORT:-6080}/vnc.html?autoconnect=1&resize=scale"
 EOF
 chmod +x "$STAGE/load.sh"
 
@@ -132,16 +140,25 @@ cat > "$STAGE/README.txt" <<EOF
 采集平台 离线 Docker 部署包（linux/$ARCH，镜像 $IMAGE）
 
 部署步骤（服务器需已安装 Docker 与 docker compose 插件）：
-  1. unzip 解压本包
+  1. tar -xzf 本包
   2. ./load.sh          导入镜像并准备 data/config.json
   3. docker compose up -d
   4. 浏览器访问 http://<服务器IP>:8686
+
+在 Linux 上录制脚本（无需图形界面）：
+  镜像内置虚拟显示 + 网页 VNC。打开：
+      http://<服务器IP>:6080/vnc.html?autoconnect=1&resize=scale
+  然后在平台「录制工作台」点「启动浏览器并开始录制」，
+  弹出的有头 Chromium 会显示在这个网页里，直接在网页中操作完成录制，
+  停止会话后即可生成任务并在本平台运行。
+  给 VNC 设访问密码：VNC_PASSWORD=yourpass docker compose up -d
 
 常用操作：
   docker compose logs -f        # 看日志
   docker compose restart        # 重启
   docker compose down           # 停止（数据保留在 ./data）
-  COLLECT_PORT=9000 docker compose up -d   # 改端口
+  COLLECT_PORT=9000 docker compose up -d   # 改平台端口
+  VNC_PORT=6081 docker compose up -d       # 改录制桌面端口
 
 升级：换新包后重复 1-2，然后 docker compose up -d；./data 里的数据库/导出/日志全部保留。
 

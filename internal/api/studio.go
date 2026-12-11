@@ -1,6 +1,10 @@
 package api
 
 import (
+	"fmt"
+	"os"
+	"strings"
+
 	"collect/internal/studio"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +29,38 @@ func (s *Server) studioStart(c *gin.Context) {
 
 func (s *Server) studioList(c *gin.Context) {
 	ok(c, s.Studio.List())
+}
+
+// studioVNC 返回录制桌面（网页 VNC）是否可用及访问地址。
+// 容器内由 docker-entrypoint.sh 启动 Xvfb+x11vnc+noVNC，并通过环境变量
+// VNC_PORT 告知平台；前端据此在「录制工作台」内嵌 iframe，用户无需另开页面。
+func (s *Server) studioVNC(c *gin.Context) {
+	enabled := strings.TrimSpace(os.Getenv("ENABLE_VNC")) != "0" && strings.TrimSpace(os.Getenv("DISPLAY")) != ""
+	port := strings.TrimSpace(os.Getenv("VNC_PORT"))
+	if port == "" {
+		port = "6080"
+	}
+	url := ""
+	if enabled {
+		// 用当前请求的 host 拼 noVNC 地址，端口取 VNC_PORT。
+		// autoconnect + resize 让页面打开即连、跟随窗口缩放。
+		host := c.Request.Host
+		if i := strings.LastIndex(host, ":"); i > 0 {
+			host = host[:i]
+		}
+		url = fmt.Sprintf("%s://%s:%s/vnc.html?autoconnect=1&resize=scale&reconnect=1", schemeOf(c), host, port)
+	}
+	ok(c, gin.H{"enabled": enabled, "url": url})
+}
+
+func schemeOf(c *gin.Context) string {
+	if c.Request.TLS != nil {
+		return "https"
+	}
+	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
+		return p
+	}
+	return "http"
 }
 
 func (s *Server) studioCapture(c *gin.Context) {
