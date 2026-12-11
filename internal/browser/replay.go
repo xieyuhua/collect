@@ -345,6 +345,13 @@ func (r *Replayer) Do(s model.UIStep) error {
 		}
 		return sleepContext(p.GetContext(), time.Duration(ms)*time.Millisecond)
 	case "wait_for":
+		// 等待元素出现。支持按步骤配置等待上限：
+		//   Ms > 0 → 最多等 Ms 毫秒（超时返回错误，便于及时发现页面异常）
+		//   Ms = 0 → 沿用回放器默认超时（r.Timeout，通常 25s）
+		// 元素一旦出现立即返回，不会等满上限。
+		if s.Ms > 0 {
+			return r.waitForSelector(p, s.Selector, time.Duration(s.Ms)*time.Millisecond)
+		}
 		_, err := r.element(p, s.Selector, s)
 		return err
 	case "scroll":
@@ -544,6 +551,35 @@ func (r *Replayer) doSelect(p *rod.Page, s model.UIStep) error {
 		return err
 	}
 	return fmt.Errorf("下拉已展开，但没有找到匹配 %q 的选项", s.Value)
+}
+
+// waitForSelector 在 timeout 内轮询等待选择器出现（主文档 + 所有 iframe）。
+// 元素出现立即返回；超时返回明确错误。timeout 由步骤的「等待时长」配置。
+func (r *Replayer) waitForSelector(p *rod.Page, sel string, timeout time.Duration) error {
+	sel = strings.TrimSpace(sel)
+	if sel == "" {
+		return fmt.Errorf("元素选择器为空")
+	}
+	if timeout <= 0 {
+		timeout = r.Timeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		// 当前文档
+		if el, err := p.Timeout(500 * time.Millisecond).Element(sel); err == nil && el != nil {
+			return nil
+		}
+		// iframe 内
+		if _, _, err := findFrameElement(r.Page, sel, 500*time.Millisecond); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等待元素超时（%s）：%s 未出现，请检查选择器或等待时长", timeout.Round(time.Millisecond), sel)
+		}
+		if err := sleepContext(p.GetContext(), 300*time.Millisecond); err != nil {
+			return err
+		}
+	}
 }
 
 // openDropdownTrigger 点开自定义下拉的触发器。

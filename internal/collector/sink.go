@@ -156,7 +156,55 @@ func NewSinkWriter(ds model.DataSource, table string, cols []string, mode string
 	if batch <= 0 {
 		batch = 200
 	}
-	return &SinkWriter{db: db, typ: typ, table: table, cols: cols, mode: mode, keys: keys, batch: batch}, nil
+	w := &SinkWriter{db: db, typ: typ, table: table, cols: cols, mode: mode, keys: keys, batch: batch}
+	// upsert 依赖目标表上的主键/唯一索引；表已存在但缺少约束时，
+	// MySQL 的 ON DUPLICATE KEY UPDATE 不会更新任何行（等于纯 insert），
+	// 会静默产生重复数据。这里在开始写入前检查一次并给出明确错误。
+	if strings.EqualFold(mode, "upsert") && len(keys) > 0 && !autoCreate {
+		if err := w.checkUpsertTarget(); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
+// checkUpsertTarget 校验目标表是否有可支撑 upsert 的主键/唯一索引。
+// 目前精确检查 MySQL；其它数据库交给驱动报错（其错误信息已包含约束缺失）。
+func (w *SinkWriter) checkUpsertTarget() error {
+	if w.typ != "mysql" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, err := w.db.QueryContext(ctx, `
+		SELECT COLUMN_NAME FROM information_schema.STATISTICS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND NON_UNIQUE = 0`, w.table)
+	if err != nil {
+		return nil // 查不到就不阻断，交给写入时报错
+	}
+	defer rows.Close()
+	unique := map[string]bool{}
+	for rows.Next() {
+		var col string
+		if rows.Scan(&col) == nil {
+			unique[strings.ToLower(col)] = true
+		}
+	}
+	for _, k := range w.keys {
+		if !unique[strings.ToLower(strings.TrimSpace(k))] {
+			return fmt.Errorf("目标表 %s 的主键/唯一索引不含列 %q（现有唯一列: %v），upsert 会退化为重复插入；请为该表添加主键，或改用 insert 模式", w.table, k, keysOf(unique))
+		}
+	}
+	return nil
+}
+
+func keysOf(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 // resolveKeyColumns 把「冲突主键列」按字段映射的列名做大小写不敏感对齐。
@@ -195,6 +243,16 @@ func resolveKeyColumns(typ string, cols, keys []string) ([]string, error) {
 func ensureTable(db *sql.DB, typ, table string, cols []string, keys []string) error {
 	if len(cols) == 0 {
 		return errors.New("没有字段")
+	}
+	// 未显式配置主键时，自动把常见的 id 列设为主键：
+	// 否则建出来的表没有主键，upsert 退化为 insert、重复运行会产生重复行。
+	if len(keys) == 0 {
+		for _, c := range cols {
+			if strings.EqualFold(strings.TrimSpace(c), "id") {
+				keys = []string{c}
+				break
+			}
+		}
 	}
 	keySet := map[string]bool{}
 	for _, k := range keys {

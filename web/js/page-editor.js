@@ -1124,6 +1124,9 @@
                   <div v-if="st.action === 'wait'"><label class="field">等待毫秒</label>
                     <input type="number" v-model.number="st.ms" placeholder="1000" />
                   </div>
+                  <div v-if="st.action === 'wait_for'"><label class="field">最长等待（毫秒，留空 = 25 秒）</label>
+                    <input type="number" v-model.number="st.ms" data-act="ui-wait-ms" placeholder="25000" />
+                  </div>
                   <div v-if="st.action === 'scroll'"><label class="field">滚动像素</label>
                     <input type="number" v-model.number="st.ms" placeholder="600" />
                   </div>
@@ -1133,7 +1136,7 @@
                   <div class="full"><label class="field">说明</label><input v-model="st.desc" /></div>
                 </div>
                 <p class="hint" v-if="st._bad" style="color:#b91c1c">{{ st._bad }}</p>
-                <p class="hint" v-if="st.action === 'wait_for'">按选择器等元素出现，最长等 25 秒（可在设置里改超时）；元素出现后继续下一步。</p>
+                <p class="hint" v-if="st.action === 'wait_for'">按选择器等元素出现；可在「最长等待」里填毫秒数（留空默认 25 秒），元素出现后立即继续。</p>
               </div>
             </div>
             <div v-if="!task.ui_steps.length" class="pane-empty">
@@ -1205,6 +1208,9 @@
                   <div v-if="st.action === 'wait'"><label class="field">等待毫秒</label>
                     <input type="number" v-model.number="st.ms" placeholder="1000" />
                   </div>
+                  <div v-if="st.action === 'wait_for'"><label class="field">最长等待（毫秒，留空 = 25 秒）</label>
+                    <input type="number" v-model.number="st.ms" data-act="ui-wait-ms" placeholder="25000" />
+                  </div>
                   <div v-if="st.action === 'scroll'"><label class="field">滚动像素</label>
                     <input type="number" v-model.number="st.ms" placeholder="600" />
                   </div>
@@ -1214,7 +1220,7 @@
                   <div class="full"><label class="field">说明</label><input v-model="st.desc" /></div>
                 </div>
                 <p class="hint" v-if="st._bad" style="color:#b91c1c">{{ st._bad }}</p>
-                <p class="hint" v-if="st.action === 'wait_for'">按选择器等元素出现，最长等 25 秒；元素出现后继续下一步。</p>
+                <p class="hint" v-if="st.action === 'wait_for'">按选择器等元素出现；可在「最长等待」里填毫秒数（留空默认 25 秒），元素出现后立即继续。</p>
               </div>
             </div>
             <div v-if="!task.login_steps.length" class="pane-empty">
