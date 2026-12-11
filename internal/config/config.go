@@ -38,14 +38,30 @@ type Browser struct {
 	ExtraArgs      []string `json:"extra_args"`      // 额外启动参数，如 --disable-gpu
 }
 
+// MetaDB 平台自身元数据库（任务、运行记录、设置等）的存储位置。
+// 默认 sqlite：落在 <data_dir>/app.db，开箱即用、单机最省事。
+// 设为 mysql：元数据存到外部 MySQL，方便多实例共享 / 统一备份。
+// 注意：这不是「数据源」——数据源是采集到的业务数据要写入的库，两者互不影响。
+type MetaDB struct {
+	Type     string `json:"type"` // sqlite（默认）| mysql
+	DSN      string `json:"dsn"`  // 完整 DSN，填了则忽略下面的分项
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+	Database string `json:"database"` // 库名，如 collect_meta
+	Params   string `json:"params"`   // 附加参数，默认 charset=utf8mb4&parseTime=True&loc=Local
+}
+
 type Config struct {
 	Addr       string  `json:"addr"`
 	DataDir    string  `json:"data_dir"`
+	MetaDB     MetaDB  `json:"meta_db"`
 	Browser    Browser `json:"browser"`
-	MaxBodyKB  int     `json:"max_body_kb"`  // 日志中单个请求/响应体最大保存大小
-	Proxy      string  `json:"proxy"`        // 接口采集默认代理
-	TimeoutSec int     `json:"timeout_sec"`  // 单请求超时
-	RunWorkers int     `json:"run_workers"`  // 预留
+	MaxBodyKB  int     `json:"max_body_kb"` // 日志中单个请求/响应体最大保存大小
+	Proxy      string  `json:"proxy"`       // 接口采集默认代理
+	TimeoutSec int     `json:"timeout_sec"` // 单请求超时
+	RunWorkers int     `json:"run_workers"` // 预留
 }
 
 var (
@@ -56,8 +72,11 @@ var (
 
 func defaults() Config {
 	return Config{
-		Addr: "127.0.0.1:8686",
+		Addr:    "127.0.0.1:8686",
 		DataDir: "./data",
+		MetaDB: MetaDB{
+			Type: "sqlite",
+		},
 		Browser: Browser{
 			Headless:     true,
 			DownloadHost: "npm",

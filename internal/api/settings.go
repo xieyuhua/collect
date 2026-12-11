@@ -75,11 +75,24 @@ func (s *Server) testWecom(c *gin.Context) {
 }
 
 type generalCfgReq struct {
-	Addr       *string `json:"addr"`
-	DataDir    *string `json:"data_dir"`
-	TimeoutSec *int    `json:"timeout_sec"`
-	Proxy      *string `json:"proxy"`
-	MaxBodyKB  *int    `json:"max_body_kb"`
+	Addr       *string    `json:"addr"`
+	DataDir    *string    `json:"data_dir"`
+	TimeoutSec *int       `json:"timeout_sec"`
+	Proxy      *string    `json:"proxy"`
+	MaxBodyKB  *int       `json:"max_body_kb"`
+	MetaDB     *metaDBReq `json:"meta_db"`
+}
+
+// metaDBReq 平台自身元数据库配置（sqlite 或 mysql）。
+type metaDBReq struct {
+	Type     string `json:"type"`
+	DSN      string `json:"dsn"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+	Database string `json:"database"`
+	Params   string `json:"params"`
 }
 
 // generalConfig 允许在「系统设置」里自定义运行参数（监听地址、数据目录、超时、代理、包体上限），
@@ -125,6 +138,33 @@ func (s *Server) generalConfig(c *gin.Context) {
 		}
 		if dir != cfg.DataDir {
 			cfg.DataDir = dir
+			restart = true
+		}
+	}
+	if req.MetaDB != nil {
+		md := req.MetaDB
+		typ := strings.ToLower(strings.TrimSpace(md.Type))
+		switch typ {
+		case "", "sqlite", "sqlite3":
+			typ = "sqlite"
+		case "mysql":
+			if strings.TrimSpace(md.DSN) == "" {
+				if strings.TrimSpace(md.Host) == "" || strings.TrimSpace(md.Database) == "" {
+					failMsg(c, "元数据库为 MySQL 时需要填写主机与库名")
+					return
+				}
+			}
+		default:
+			failMsg(c, "元数据库类型仅支持 sqlite / mysql")
+			return
+		}
+		if typ != cfg.MetaDB.Type || md.Host != cfg.MetaDB.Host || md.Port != cfg.MetaDB.Port ||
+			md.User != cfg.MetaDB.User || md.Password != cfg.MetaDB.Password ||
+			md.Database != cfg.MetaDB.Database || md.DSN != cfg.MetaDB.DSN || md.Params != cfg.MetaDB.Params {
+			cfg.MetaDB = config.MetaDB{
+				Type: typ, DSN: strings.TrimSpace(md.DSN), Host: strings.TrimSpace(md.Host), Port: md.Port,
+				User: md.User, Password: md.Password, Database: strings.TrimSpace(md.Database), Params: strings.TrimSpace(md.Params),
+			}
 			restart = true
 		}
 	}

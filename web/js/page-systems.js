@@ -144,6 +144,7 @@
 
   /* ==================== 数据源页面 ==================== */
   C.component('page-datasources', {
+    props: { embedded: { type: Boolean, default: false } },
     setup() {
       const list = C.reactive([]);
       const loading = C.ref(true);
@@ -205,7 +206,7 @@
     },
     template: `
     <div>
-      <div class="page-head">
+      <div v-if="!embedded" class="page-head">
         <div>
           <h2>数据源</h2>
           <p>支持 MySQL / Oracle / PostgreSQL / SQLite，任务可按字段映射写入目标表，也可直接执行 SQL 调试</p>
@@ -214,6 +215,10 @@
           <button class="btn" @click="load">↻ 刷新</button>
           <button class="btn primary" data-act="ds-new" @click="newDs">+ 新增数据源</button>
         </div>
+      </div>
+      <div v-else class="row" style="justify-content:flex-end;margin-bottom:10px">
+        <button class="btn sm" @click="load">↻ 刷新</button>
+        <button class="btn sm primary" data-act="ds-new" @click="newDs">+ 新增数据源</button>
       </div>
 
       <div class="grid grid-4" style="margin-bottom:16px">
@@ -460,7 +465,11 @@
         session_mode: 'isolated', profile_dir: '',
       });
       // 运行参数（可自定义）：监听地址 / 数据目录 / 超时 / 代理 / 日志包体上限
-      const g = C.reactive({ addr: '', data_dir: '', timeout_sec: 60, proxy: '', max_body_kb: 256 });
+      const g = C.reactive({
+        addr: '', data_dir: '', timeout_sec: 60, proxy: '', max_body_kb: 256,
+        meta_type: 'sqlite', meta_host: '', meta_port: 3306, meta_user: '', meta_password: '',
+        meta_database: '', meta_dsn: '', meta_params: '',
+      });
       const gp = C.reactive({ restart_required: false, saved_at: '' });
       const bs = C.reactive({
         available: false, platform: '', revision: '', path: '', source: '', download_dir: '', message: '', downloading: false,
@@ -495,6 +504,15 @@
           g.timeout_sec = Number(cfg.timeout_sec) > 0 ? Number(cfg.timeout_sec) : 60;
           g.proxy = cfg.proxy || '';
           g.max_body_kb = Number(cfg.max_body_kb) > 0 ? Number(cfg.max_body_kb) : 256;
+          const md = cfg.meta_db || {};
+          g.meta_type = (md.type || 'sqlite').toLowerCase() === 'mysql' ? 'mysql' : 'sqlite';
+          g.meta_host = md.host || '';
+          g.meta_port = Number(md.port) > 0 ? Number(md.port) : 3306;
+          g.meta_user = md.user || '';
+          g.meta_password = md.password || '';
+          g.meta_database = md.database || '';
+          g.meta_dsn = md.dsn || '';
+          g.meta_params = md.params || '';
           Object.assign(bs, d.browser_status || {});
           configFile.value = d.config_file || '';
         } catch (e) {
@@ -527,6 +545,13 @@
             timeout_sec: Number(g.timeout_sec || 0),
             proxy: g.proxy,
             max_body_kb: Number(g.max_body_kb || 0),
+            meta_db: {
+              type: g.meta_type,
+              dsn: g.meta_dsn || '',
+              host: g.meta_host || '', port: Number(g.meta_port || 0),
+              user: g.meta_user || '', password: g.meta_password || '',
+              database: g.meta_database || '', params: g.meta_params || '',
+            },
           } });
           gp.restart_required = !!(d && d.restart_required);
           gp.saved_at = new Date().toLocaleTimeString();
@@ -655,6 +680,12 @@
             浏览器与会话
             <span class="tab-badge">{{ bs.available ? '可用' : '未就绪' }}</span>
           </button>
+          <button type="button" role="tab" id="settings-tab-datasource" aria-controls="settings-panel-datasource"
+                  data-act="settings-tab" data-tab="datasource"
+                  :class="{ active: activeTab === 'datasource' }"
+                  :aria-selected="activeTab === 'datasource'" @click="activeTab = 'datasource'">
+            数据源（数据库）
+          </button>
           <button type="button" role="tab" id="settings-tab-fingerprint" aria-controls="settings-panel-fingerprint"
                   data-act="settings-tab" data-tab="fingerprint"
                   :class="{ active: activeTab === 'fingerprint' }"
@@ -693,6 +724,30 @@
             </div>
             <div class="full hint">
               监听地址、数据目录属于启动参数，保存后需重启平台才生效（数据目录改动会切换到新的 app.db，请谨慎）。超时、代理、包体上限保存后立即对新请求生效。
+            </div>
+          </div>
+
+          <div class="section-title" style="margin-top:18px">平台元数据库（任务 / 运行记录 / 设置等自身数据）</div>
+          <div class="form-grid">
+            <div><label class="field">存储类型</label>
+              <select v-model="g.meta_type" data-act="meta-db-type">
+                <option value="sqlite">SQLite（默认，存 data/app.db）</option>
+                <option value="mysql">MySQL（存到外部 MySQL）</option>
+              </select>
+            </div>
+            <template v-if="g.meta_type === 'mysql'">
+              <div><label class="field">主机</label><input v-model="g.meta_host" placeholder="127.0.0.1" /></div>
+              <div><label class="field">端口</label><input type="number" v-model.number="g.meta_port" placeholder="3306" /></div>
+              <div><label class="field">用户名</label><input v-model="g.meta_user" placeholder="root" /></div>
+              <div><label class="field">密码</label><input type="password" v-model="g.meta_password" /></div>
+              <div><label class="field">库名（需已存在）</label><input v-model="g.meta_database" placeholder="collect_meta" /></div>
+              <div class="full"><label class="field">高级：完整 DSN（填了则忽略上面的分项）</label>
+                <input v-model="g.meta_dsn" placeholder="user:pass@tcp(host:3306)/db?charset=utf8mb4&parseTime=True&loc=Local" />
+              </div>
+            </template>
+            <div class="full hint" style="color:#b45309">
+              切换元数据库后需<b>重启平台</b>生效。MySQL 库需<b>提前创建</b>（如 CREATE DATABASE collect_meta）；平台会自动建表并写入默认设置。
+              与原 SQLite 的 app.db 数据不互通——切换前请先导出需要保留的任务/记录。
             </div>
           </div>
           <div class="row" style="margin-top:14px">
@@ -862,6 +917,20 @@
             纯 UI / 混合模式的回放、录制，以及接口采集的默认请求头都会沿用这里的 UA 与语言，保证「浏览器里看到的样子」和「接口发出的样子」一致。
             UA、平台、语言三者要互相匹配（例如 macOS 的 UA 配 MacIntel），随意拼凑反而更容易被风控识别。修改后对新启动的浏览器生效。
           </p>
+        </div>
+      </div>
+
+      <div v-if="activeTab === 'datasource'" class="card" id="settings-panel-datasource"
+           role="tabpanel" aria-labelledby="settings-tab-datasource">
+        <div class="card-head"><h3>数据源（数据库）</h3>
+          <a class="btn sm" href="#/datasources">打开数据源管理页 ↗</a>
+        </div>
+        <div class="card-body">
+          <p class="hint" style="margin-top:0">
+            这里配置外部数据库（MySQL / PostgreSQL / Oracle / SQLite），供任务「落库」写入。
+            MySQL 只需填服务器地址、端口、账号、密码、库名即可，镜像本身不包含也不需要安装 MySQL。
+          </p>
+          <page-datasources embedded></page-datasources>
         </div>
       </div>
 
