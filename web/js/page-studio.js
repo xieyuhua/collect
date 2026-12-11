@@ -103,6 +103,10 @@
       // 届时给出提示（例如在 Windows/本机运行时浏览器窗口会直接弹出，无需此面板）。
       const vnc = C.reactive({ enabled: false, url: '' });
       const vncHint = C.ref('');
+      // 插件录制：外部会话（服务器不启动浏览器）
+      const extSession = C.reactive({ id: '' });
+      const extStarting = C.ref(false);
+      const origin = location.origin;
       const candidates = C.reactive([]);
       const draftKw = C.ref('');
       const draft = C.reactive({
@@ -140,6 +144,29 @@
       function startPolling() {
         clearInterval(timer);
         timer = setInterval(refreshCapture, 1600);
+      }
+
+      async function createExtSession() {
+        if (!String(form.url || '').trim()) { C.toast('请先填网址', 'err'); return; }
+        extStarting.value = true;
+        try {
+          const s = await C.api('/studio/sessions/external', { method: 'POST', body: { url: form.url, mode: form.mode } });
+          extSession.id = s.id || '';
+          studioId.value = s.id;           // 也切到这个会话，方便直接看上报的数据
+          if (s.mode === 'api' || s.mode === 'ui' || s.mode === 'hybrid') draft.mode = s.mode;
+          await loadSessions();
+          await refreshCapture();
+          startPolling();
+          C.toast('外部会话已创建，请把会话 ID 填进浏览器插件', 'ok');
+        } catch (e) { C.toast(e.message || String(e), 'err'); }
+        finally { extStarting.value = false; }
+      }
+
+      function copyExtId() {
+        if (!extSession.id) return;
+        (navigator.clipboard ? navigator.clipboard.writeText(extSession.id) : Promise.reject())
+          .then(() => C.toast('已复制会话 ID', 'ok'))
+          .catch(() => C.toast('复制失败，请手动选中复制', 'warn'));
       }
 
       async function loadVNC() {
@@ -469,6 +496,8 @@
         draftNotes: draftNotes,
         jsonOnly: jsonOnly, keyword: keyword, selReq: selReq, starting: starting, draft: draft, form: form,
         vnc: vnc, vncHint: vncHint,
+        extSession: extSession, extStarting: extStarting, origin: origin,
+        createExtSession: createExtSession, copyExtId: copyExtId,
         filtered: filtered, jsonReqs: jsonReqs, candidates: candidates, draftKw: draftKw,
         filteredCands: filteredCands, selectedCount: selectedCount,
         toggleCand: toggleCand, candChecked: candChecked, selectAllCands: selectAllCands, clearCands: clearCands,
@@ -519,6 +548,26 @@
               <p class="hint">在这个画面里操作浏览器。若显示「连接中」请稍等几秒；空白则点「在新窗口打开」。</p>
             </div>
             <p v-else-if="vncHint" class="hint" style="margin-top:10px;color:#b45309">{{ vncHint }}</p>
+
+            <!-- 浏览器插件录制：无需服务器图形界面，在本地 Chrome 操作实时上报 -->
+            <div style="margin-top:14px;padding-top:12px;border-top:1px dashed #d7dcea">
+              <b>没有图形界面 / 外网访问？用浏览器插件录制</b>
+              <p class="hint" style="margin:6px 0 8px">
+                在你自己电脑的 Chrome 里操作网页，动作与接口实时上报到平台，服务器无需显示器和 VNC。
+                先填网址创建外部会话，再把会话 ID 填进插件。
+              </p>
+              <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+                <button class="btn sm" data-act="ext-create" :disabled="extStarting" @click="createExtSession">
+                  {{ extStarting ? '创建中…' : '创建外部录制会话' }}
+                </button>
+                <span v-if="extSession.id" class="hint">会话 ID：<span class="code" :title="extSession.id">{{ extSession.id }}</span>
+                  <button class="btn sm ghost" style="padding:0 6px" data-act="ext-copy" @click="copyExtId">复制</button>
+                </span>
+              </div>
+              <div v-if="extSession.id" class="hint" style="margin-top:8px">
+                在 Chrome 装好 <b>extension/</b> 目录里的插件 → 点插件图标 → 平台地址填 <span class="code">{{ origin }}</span>、会话 ID 粘贴上面的值 → 点「开始录制」，然后正常操作网页即可。
+              </div>
+            </div>
           </div>
         </div>
 

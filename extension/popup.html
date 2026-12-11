@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px/1.5 system-ui, sans-serif; width: 320px; margin: 0; padding: 14px; color: #24304a; }
+  h3 { margin: 0 0 10px; font-size: 14px; }
+  label { display: block; font-size: 12px; color: #5b678a; margin: 8px 0 3px; }
+  input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cfd6e4; border-radius: 6px; font: inherit; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button { flex: 1; padding: 7px 10px; border-radius: 6px; border: 1px solid #cfd6e4; background: #fff; cursor: pointer; font: inherit; }
+  button.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+  button.danger { color: #c43239; border-color: #f0c9cb; }
+  .st { margin-top: 10px; padding: 7px 9px; border-radius: 6px; font-size: 12px; }
+  .st.on { background: #eaf7ee; color: #237a3b; }
+  .st.off { background: #f4f6fa; color: #6b7690; }
+  .st.err { background: #fdecec; color: #c43239; }
+  .hint { color: #8a94ab; font-size: 11.5px; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h3>采集平台录制助手</h3>
+  <label>平台地址</label>
+  <input id="server" placeholder="http://1.2.3.4:8686" />
+  <label>会话 ID</label>
+  <input id="sessionId" placeholder="在平台「录制工作台」创建外部会话后复制" />
+  <div class="row">
+    <button id="connect" class="primary">开始录制</button>
+    <button id="stop" class="danger">停止</button>
+  </div>
+  <div id="status" class="st off">未连接</div>
+  <p class="hint">
+    1. 在平台「录制工作台 → 插件录制」里填网址，创建会话并复制「会话 ID」；
+    2. 把平台地址和会话 ID 填到这里，点「开始录制」；
+    3. 正常操作网页，动作与接口会实时上报；录完后回平台生成任务。
+  </p>
+  <script src="popup.js"></script>
+</body>
+</html>

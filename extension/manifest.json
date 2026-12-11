@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "采集平台录制助手",
+  "version": "1.0.0",
+  "description": "在本机浏览器里录制操作动作与接口请求，实时上报到采集平台，无需服务器图形界面。",
+  "permissions": [
+    "webRequest",
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "采集平台录制助手"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

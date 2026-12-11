@@ -36,20 +36,72 @@ type Session struct {
 	browser *rod.Browser
 	rec     *browser.Recorder
 	cleanup func()
+
+	// external 为 true 表示「浏览器插件上报」会话：服务器不启动浏览器，
+	// 动作 / 请求由插件通过 HTTP 实时上报，存在下面的缓冲里。
+	external bool
+	mu       sync.Mutex
+	extActs  []browser.Action
+	extReqs  []browser.CapRequest
+	extDiag  []browser.DiagItem
+}
+
+// actions 返回动作列表（插件会话读内存缓冲，本地会话读录制器）
+func (s *Session) actions() []browser.Action {
+	if s.external {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		out := make([]browser.Action, len(s.extActs))
+		copy(out, s.extActs)
+		return out
+	}
+	if s.rec == nil {
+		return nil
+	}
+	return s.rec.Actions()
+}
+
+// requests 返回请求列表（插件会话读内存缓冲）
+func (s *Session) requests() []browser.CapRequest {
+	if s.external {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		out := make([]browser.CapRequest, len(s.extReqs))
+		copy(out, s.extReqs)
+		return out
+	}
+	if s.rec == nil {
+		return nil
+	}
+	return s.rec.Requests()
+}
+
+func (s *Session) diagnostics() []browser.DiagItem {
+	if s.external {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		out := make([]browser.DiagItem, len(s.extDiag))
+		copy(out, s.extDiag)
+		return out
+	}
+	if s.rec == nil {
+		return nil
+	}
+	return s.rec.Diagnostics()
 }
 
 func (s *Session) Info() map[string]any {
 	reqs := 0
 	jsonReqs := 0
 	acts := 0
-	if s.rec != nil {
-		for _, r := range s.rec.Requests() {
+	if s.external || s.rec != nil {
+		for _, r := range s.requests() {
 			reqs++
 			if r.IsJSON {
 				jsonReqs++
 			}
 		}
-		acts = len(s.rec.Actions())
+		acts = len(s.actions())
 	}
 	end := time.Now()
 	if !s.StoppedAt.IsZero() {
@@ -196,6 +248,59 @@ func (m *Manager) Stop(id string) error {
 	return nil
 }
 
+// StartExternal 创建一个「浏览器插件上报」会话：服务器不启动浏览器，
+// 由用户在本地 Chrome 里安装插件，插件把动作 / 请求实时 POST 到本平台的
+// /studio/sessions/:id/ingest。适合「服务器无图形界面、外网访问」的场景。
+func (m *Manager) StartExternal(startURL, mode string) (*Session, error) {
+	if mode != "ui" && mode != "hybrid" && mode != "api" {
+		mode = "api"
+	}
+	s := &Session{
+		ID: uuid.NewString(), Mode: mode, StartURL: strings.TrimSpace(startURL),
+		CreatedAt: time.Now(), Status: "recording", external: true,
+	}
+	m.mu.Lock()
+	m.sessions[s.ID] = s
+	m.mu.Unlock()
+	m.log.Info("studio", "创建插件上报会话 %s，模式 %s，地址 %s", shortID(s.ID), mode, startURL)
+	return s, nil
+}
+
+// ExternalIngest 插件一次上报的数据。
+type ExternalIngest struct {
+	Actions  []browser.Action     `json:"actions"`
+	Requests []browser.CapRequest `json:"requests"`
+	Diag     []browser.DiagItem   `json:"diag"`
+}
+
+// Ingest 接收插件上报的动作 / 请求，追加到会话缓冲。
+// 上限保护：避免长时间录制把内存撑爆。
+func (m *Manager) Ingest(id string, in ExternalIngest) (int, int, error) {
+	s := m.Get(id)
+	if s == nil {
+		return 0, 0, errors.New("会话不存在")
+	}
+	if !s.external {
+		return 0, 0, errors.New("该会话不是插件上报会话")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extActs = append(s.extActs, in.Actions...)
+	s.extReqs = append(s.extReqs, in.Requests...)
+	s.extDiag = append(s.extDiag, in.Diag...)
+	const cap = 50000
+	if len(s.extActs) > cap {
+		s.extActs = s.extActs[len(s.extActs)-cap:]
+	}
+	if len(s.extReqs) > cap {
+		s.extReqs = s.extReqs[len(s.extReqs)-cap:]
+	}
+	if len(s.extDiag) > 5000 {
+		s.extDiag = s.extDiag[len(s.extDiag)-5000:]
+	}
+	return len(in.Actions), len(in.Requests), nil
+}
+
 func (m *Manager) Remove(id string) {
 	s := m.Get(id)
 	if s == nil {
@@ -227,7 +332,7 @@ func (m *Manager) Capture(id string) (map[string]any, error) {
 	if s == nil {
 		return nil, errors.New("会话不存在")
 	}
-	reqs := s.rec.Requests()
+	reqs := s.requests()
 	list := make([]map[string]any, 0, len(reqs))
 	for _, r := range reqs {
 		list = append(list, map[string]any{
@@ -240,8 +345,8 @@ func (m *Manager) Capture(id string) (map[string]any, error) {
 	return map[string]any{
 		"session":     s.Info(),
 		"requests":    list,
-		"actions":     s.rec.Actions(),
-		"diagnostics": s.rec.Diagnostics(),
+		"actions":     s.actions(),
+		"diagnostics": s.diagnostics(),
 		"candidates":  dataCandidates(reqs),
 	}, nil
 }
@@ -280,7 +385,7 @@ func (m *Manager) RequestDetail(id, reqID string) (*browser.CapRequest, error) {
 	if s == nil {
 		return nil, errors.New("会话不存在")
 	}
-	for _, r := range s.rec.Requests() {
+	for _, r := range s.requests() {
 		if r.ID == reqID {
 			return &r, nil
 		}
@@ -305,7 +410,7 @@ func (m *Manager) BuildDraft(id string, req DraftRequest) (map[string]any, error
 	if s == nil {
 		return nil, errors.New("会话不存在")
 	}
-	return buildDraftFrom(s, req, s.rec.Requests(), s.rec.Actions())
+	return buildDraftFrom(s, req, s.requests(), s.actions())
 }
 
 // buildDraftFrom 根据录制到的请求与动作生成任务草稿（拆分出来便于测试与复用）

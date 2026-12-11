@@ -23,6 +23,21 @@ func (s *Server) Router() *gin.Engine {
 		}
 		c.Next()
 	})
+	// CORS：浏览器插件从任意站点上报录制数据，需要允许跨域。
+	// 仅授予录制上报 / 会话所需接口，其余路径不加头。
+	r.Use(func(c *gin.Context) {
+		p := c.Request.URL.Path
+		if strings.HasPrefix(p, "/api/studio/") {
+			c.Header("Access-Control-Allow-Origin", "*")
+			c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			c.Header("Access-Control-Allow-Headers", "Content-Type")
+			if c.Request.Method == http.MethodOptions {
+				c.AbortWithStatus(http.StatusNoContent)
+				return
+			}
+		}
+		c.Next()
+	})
 
 	api := r.Group("/api")
 	api.GET("/health", s.health)
@@ -61,7 +76,10 @@ func (s *Server) Router() *gin.Engine {
 	st := api.Group("/studio")
 	{
 		st.POST("/sessions", s.studioStart)
+		st.POST("/sessions/external", s.studioStartExternal)
+		st.POST("/sessions/:id/ingest", s.studioIngest)
 		st.GET("/sessions", s.studioList)
+		st.GET("/sessions/:id", s.studioGet)
 		st.GET("/vnc", s.studioVNC)
 		st.GET("/sessions/:id/capture", s.studioCapture)
 		st.GET("/sessions/:id/requests/:reqId", s.studioRequest)

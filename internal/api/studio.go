@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"collect/internal/browser"
 	"collect/internal/studio"
 
 	"github.com/gin-gonic/gin"
@@ -27,8 +28,57 @@ func (s *Server) studioStart(c *gin.Context) {
 	ok(c, sess.Info())
 }
 
+// studioStartExternal 创建「浏览器插件上报」会话（服务器不启动浏览器）。
+func (s *Server) studioStartExternal(c *gin.Context) {
+	var req struct {
+		URL  string `json:"url"`
+		Mode string `json:"mode"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failMsg(c, "参数错误: "+err.Error())
+		return
+	}
+	sess, err := s.Studio.StartExternal(req.URL, req.Mode)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	ok(c, sess.Info())
+}
+
+// studioIngest 接收浏览器插件实时上报的动作 / 请求。
+func (s *Server) studioIngest(c *gin.Context) {
+	var in struct {
+		Actions  []browser.Action     `json:"actions"`
+		Requests []browser.CapRequest `json:"requests"`
+		Diag     []browser.DiagItem   `json:"diag"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		failMsg(c, "上报数据格式错误: "+err.Error())
+		return
+	}
+	na, nr, err := s.Studio.Ingest(c.Param("id"), studio.ExternalIngest{
+		Actions: in.Actions, Requests: in.Requests, Diag: in.Diag,
+	})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	ok(c, gin.H{"actions": na, "requests": nr})
+}
+
 func (s *Server) studioList(c *gin.Context) {
 	ok(c, s.Studio.List())
+}
+
+// studioGet 返回单个会话信息（插件 popup 用它校验会话可用）。
+func (s *Server) studioGet(c *gin.Context) {
+	sess := s.Studio.Get(c.Param("id"))
+	if sess == nil {
+		failMsg(c, "会话不存在")
+		return
+	}
+	ok(c, sess.Info())
 }
 
 // studioVNC 返回录制桌面（网页 VNC）是否可用及访问地址。
