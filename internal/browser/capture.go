@@ -705,7 +705,7 @@ const recordJS = `() => {
       // 找浮层容器外的、最近的可见可点元素作为触发器（组件库常见：弹层与
       // 触发器同级挂在 body 下）。这里简单回退到 body 前一个兄弟。
       const sib = layer.previousElementSibling;
-      if (sib && selectableItem(sib)) { triggerEl = sib; trigger = cpath(sib); }
+      if (sib && optionRule(sib)) { triggerEl = sib; trigger = cpath(sib); }
     }
     const o = stamp(info(el));
     o.type = 'select';
