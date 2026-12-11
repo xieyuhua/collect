@@ -529,21 +529,13 @@ func (r *Replayer) doSelect(p *rod.Page, s model.UIStep) error {
 		return fmt.Errorf("未找到下拉选项: %s = %s", s.Selector, s.Value)
 	}
 
-	// 自定义下拉：先点开触发器（选择器优先，其次按文字）
-	opened := false
-	if el, err := r.element(p, trigger, model.UIStep{Selector: trigger, Frame: s.Frame, Text: s.TriggerText}); err == nil {
-		_ = el.ScrollIntoView()
-		if err := el.Click(proto.InputMouseButtonLeft, 1); err == nil {
-			opened = true
-		}
-	}
-	if !opened && strings.TrimSpace(s.TriggerText) != "" {
-		if ok, _ := r.clickByText(p, s.TriggerText); ok {
-			opened = true
-		}
-	}
+	// 自定义下拉：先点开触发器（选择器优先，其次按文字）。
+	// 注意：录制器记录 select 时选项往往在 body 下（主文档），但触发器可能
+	// 位于某个 iframe 内（frame 字段因此留空）。所以主文档找不到时必须
+	// 自动扫描所有 iframe，否则会在这里等满超时后报「未找到下拉触发器」。
+	opened := r.openDropdownTrigger(p, s, trigger)
 	if !opened {
-		return fmt.Errorf("未找到下拉触发器: %s", trigger)
+		return fmt.Errorf("未找到下拉触发器: %s（已检查主文档与所有 iframe）", trigger)
 	}
 	time.Sleep(150 * time.Millisecond)
 	if ok, err := r.pickCustomOption(p, s); ok {
@@ -552,6 +544,96 @@ func (r *Replayer) doSelect(p *rod.Page, s model.UIStep) error {
 		return err
 	}
 	return fmt.Errorf("下拉已展开，但没有找到匹配 %q 的选项", s.Value)
+}
+
+// openDropdownTrigger 点开自定义下拉的触发器。
+// 依次尝试：当前文档（含显式 iframe）→ 所有 iframe（rod 定位）→
+// 所有 iframe 的 JS querySelector 点击（兜住零尺寸/被遮挡的节点，如
+// "#pagination-page-list > a" 这类分页里的链接）→ 按触发器文字。
+func (r *Replayer) openDropdownTrigger(p *rod.Page, s model.UIStep, trigger string) bool {
+	clickIn := func(el *rod.Element) bool {
+		if el == nil {
+			return false
+		}
+		_ = el.ScrollIntoView()
+		return el.Click(proto.InputMouseButtonLeft, 1) == nil
+	}
+
+	// 在总预算内轮询重试：定时任务/无头模式下浏览器冷启动，页面与 iframe
+	// 通常比手动运行时更慢渲染。单次尝试失败就间隔重试，直到找到或超时。
+	deadline := time.Now().Add(r.Timeout)
+	for {
+		// 1) 当前文档（显式 frame 时即 iframe 内）短超时查找
+		if el, err := p.Timeout(1200 * time.Millisecond).Element(trigger); err == nil {
+			if clickIn(el) {
+				return true
+			}
+		}
+		// 2) 未指定 frame 时，rod 逐个 iframe 查找（要求可见）
+		if strings.TrimSpace(s.Frame) == "" {
+			if el, fsel, e := findFrameElement(r.Page, trigger, 900*time.Millisecond); e == nil && el != nil {
+				r.logAutoFrame("下拉触发器 "+trigger, fsel)
+				if clickIn(el) {
+					return true
+				}
+			}
+		}
+		// 3) JS 兜底：在主文档与每个 iframe 里 querySelector + click。
+		//    不要求可见/有尺寸，覆盖分页器里被 span 包裹的 <a> 等。
+		if r.clickByJSAllDocs(trigger) {
+			return true
+		}
+		// 4) 按触发器文字
+		if strings.TrimSpace(s.TriggerText) != "" {
+			if ok, _ := r.clickByText(p, s.TriggerText); ok {
+				return true
+			}
+			if r.clickByJSAllDocs(s.TriggerText) {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		if err := sleepContext(p.GetContext(), 700*time.Millisecond); err != nil {
+			return false
+		}
+	}
+}
+
+// clickByJSAllDocs 在主文档与所有（同源）iframe 里用 querySelector 找元素并
+// 派发真实鼠标事件序列；找不到再按文字匹配。返回是否点击成功。
+func (r *Replayer) clickByJSAllDocs(selectorOrText string) bool {
+	targets := []*rod.Page{r.Page}
+	for _, f := range walkFrames(r.Page, 1500*time.Millisecond, 5) {
+		targets = append(targets, f.Page)
+	}
+	for _, pg := range targets {
+		res, err := pg.Eval(`(arg) => {
+			let node = null;
+			try { node = document.querySelector(arg.sel); } catch (e) {}
+			if (!node && arg.text) {
+				const all = Array.from(document.querySelectorAll('a,button,[role=button],li,span,div,label,input'));
+				node = all.find((e) => ((e.innerText || e.value || '') + '').trim() === arg.text) || null;
+			}
+			if (!node) return false;
+			try { node.scrollIntoView({block:'center'}); } catch (e) {}
+			const r = node.getBoundingClientRect();
+			const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+			const mk = (t, C) => new C(t, {bubbles:true, cancelable:true, clientX:cx, clientY:cy});
+			node.dispatchEvent(mk('pointerdown', PointerEvent));
+			node.dispatchEvent(mk('mousedown', MouseEvent));
+			node.dispatchEvent(mk('pointerup', PointerEvent));
+			node.dispatchEvent(mk('mouseup', MouseEvent));
+			node.dispatchEvent(mk('click', MouseEvent));
+			return true;
+		}`, map[string]any{"sel": selectorOrText, "text": selectorOrText})
+		if err == nil && res != nil && res.Value.Bool() {
+			time.Sleep(120 * time.Millisecond)
+			return true
+		}
+	}
+	return false
 }
 
 // pickCustomOption 在已展开的下拉弹层里按 value 属性 / 文字点选项。
@@ -564,110 +646,107 @@ func (r *Replayer) pickCustomOption(p *rod.Page, s model.UIStep) (bool, error) {
 	}
 	optSel := strings.TrimSpace(s.Selector)
 	// 选择器可能指向 option 本身（原生 select 的 option 录成了 selector）
-	res, err := p.Timeout(4*time.Second).Eval(`(arg) => {
-		const norm = (v) => (v == null ? '' : String(v)).replace(/\s+/g, ' ').trim();
-		const val = norm(arg.val), txt = norm(arg.txt);
-		const attrs = ['data-value', 'data-val', 'data-v', 'data-key', 'data-id', 'value'];
-		const valOf = (el) => {
-			for (const a of attrs) {
-				const v = el.getAttribute(a);
-				if (v !== null && v !== '') return v;
+	res, err := p.Timeout(4*time.Second).Eval(pickOptionJS, map[string]any{"val": s.Value, "txt": txt, "sel": optSel, "trigger": strings.TrimSpace(s.Trigger)})
+	if err == nil && res != nil && strings.TrimSpace(res.Value.Str()) != "" {
+		time.Sleep(120 * time.Millisecond)
+		return true, nil
+	}
+	// 当前文档没找到：触发器与弹层可能都在 iframe 内（录制时 Frame 为空），
+	// 遍历所有 iframe 用同一套逻辑再找一次。
+	if strings.TrimSpace(s.Frame) == "" {
+		for _, f := range walkFrames(r.Page, 1200*time.Millisecond, 5) {
+			res2, err2 := f.Page.Eval(pickOptionJS, map[string]any{"val": s.Value, "txt": txt, "sel": optSel, "trigger": strings.TrimSpace(s.Trigger)})
+			if err2 == nil && res2 != nil && strings.TrimSpace(res2.Value.Str()) != "" {
+				r.logAutoFrame("下拉选项 "+txt, f.Sel)
+				time.Sleep(120 * time.Millisecond)
+				return true, nil
 			}
-			return norm(el.innerText);
-		};
-		// 可见性：递归向上检查所有祖先的 display/visibility/opacity，
-		// 穿透 display:none 的弹层容器（CSS 隐藏弹层里子元素的
-		// getBoundingClientRect 有时仍非零，checkVisibility 各版本行为也不一致）。
-		const hiddenAncestor = (el) => {
-			let cur = el;
-			while (cur && cur.nodeType === 1) {
-				const cs = getComputedStyle(cur);
-				if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return true;
-				cur = cur.parentElement;
-			}
-			return false;
-		};
-		const visible = (el) => {
-			if (!el) return false;
-			const r = el.getBoundingClientRect();
-			if (!(r.width > 0 && r.height > 0)) return false;
-			return !hiddenAncestor(el);
-		};
-		// 候选集分两类：
-		//  1) 显式选项语义（role/组件库类/li/dd/option）——全页可见即可
-		//  2) 裸 span/a/p/div 等无属性选项——只在「弹出层」范围内才算，
-		//     否则页面正文里的普通文字 div 会被误命中。
-		// 弹层范围 = 触发器所在的下拉组件根：从触发器向上，取第一个
-		// 同时包含「触发器」和「其它可见小元素」的容器，最多上溯 4 层。
-		const triggerEl = arg.trigger ? document.querySelector(arg.trigger) : null;
-		let root = null;
-		if (triggerEl) {
-			// 弹层的常见位置：触发器的父组件根（relative 容器）或它本身的可视浮层
-			let cur = triggerEl.parentElement, depth = 0;
-			while (cur && cur !== document.body && depth < 4) {
-				const cs = getComputedStyle(cur);
-				if (cs.position === 'relative' || cs.position === 'absolute' || cs.position === 'fixed') { root = cur; break; }
-				cur = cur.parentElement; depth++;
-			}
-			if (!root) root = triggerEl.parentElement; // 兜底：父元素
 		}
-		// 组件库常把下拉弹层 portal 到 <body> 末尾，此时组件根 root 里并没有
-		// 选项。判断方法：root 内是否存在「可见的小元素候选」；没有则视为
-		// portal 场景，退化为全页搜索（弹层已展开，候选数量可控）。
-		const explicit = '[role=option],[role=menuitem],[role=treeitem],li,dd,option,.el-select-dropdown__item,.ant-select-item-option,.item,.option,.opt';
-		const bare = 'span,a,p,div';
-		const baseFilter = (el) => visible(el) && norm(el.innerText).length > 0 && norm(el.innerText).length <= 80;
-		const explicitEls = Array.from(document.querySelectorAll(explicit)).filter(baseFilter);
-		const rootHasOption = !!root && explicitEls.some((el) => root.contains(el) && el !== triggerEl);
-		const inPopup = (el) => {
-			if (!root || el === triggerEl) return false;
-			if (root.contains(el)) return true;
-			// portal 到 body 的弹层：只要在页面可见即可（弹层已展开）
-			return !rootHasOption && visible(el);
-		};
-		const bareEls = Array.from(document.querySelectorAll(bare)).filter((el) => baseFilter(el) && inPopup(el));
-		const cands = explicitEls.concat(bareEls);
-		let hit = null;
-		if (arg.sel) {
-			try {
-				const direct = document.querySelector(arg.sel);
-				// 直接命中的元素：只要可见且文字/值与目标匹配即可（裸 span 也接受），
-				// 但要求它本身是「叶子级」小元素，避免点到包含全部选项的容器。
-				const small = direct && norm(direct.innerText).length <= 80;
-				if (direct && visible(direct) && small &&
-					(val === '' || valOf(direct) === val || norm(direct.innerText) === txt || norm(direct.innerText).includes(txt))) {
-					hit = direct;
-				}
-			} catch (e) {}
-		}
-		if (!hit) {
-			const find = (pred) => cands.find((el) => visible(el) && pred(el));
-			// 文字精确匹配优先（最可靠），其次 value 属性，最后包含匹配
-			hit = find((el) => txt !== '' && norm(el.innerText) === txt) ||
-			      find((el) => val !== '' && valOf(el) === val) ||
-			      find((el) => txt !== '' && norm(el.innerText).includes(txt));
-		}
-		if (!hit) return '';
-		// 用真实鼠标事件序列，覆盖只在 mousedown 提交的组件库
-		const rect = hit.getBoundingClientRect();
-		const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
-		const mk = (type, Ctor, extra) => new Ctor(type, Object.assign({bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy}, extra || {}));
-		hit.dispatchEvent(mk('pointerdown', PointerEvent));
-		hit.dispatchEvent(mk('mousedown', MouseEvent));
-		hit.dispatchEvent(mk('pointerup', PointerEvent));
-		hit.dispatchEvent(mk('mouseup', MouseEvent));
-		hit.dispatchEvent(mk('click', MouseEvent));
-		return norm(hit.innerText) || valOf(hit);
-	}`, map[string]any{"val": s.Value, "txt": txt, "sel": optSel, "trigger": strings.TrimSpace(s.Trigger)})
+	}
 	if err != nil {
 		return false, err
 	}
-	if strings.TrimSpace(res.Value.Str()) == "" {
-		return false, nil
-	}
-	time.Sleep(120 * time.Millisecond)
-	return true, nil
+	return false, nil
 }
+
+// pickOptionJS 是 pickCustomOption 的核心查找逻辑（可在任意文档上下文执行）
+const pickOptionJS = `(arg) => {
+	const norm = (v) => (v == null ? '' : String(v)).replace(/\s+/g, ' ').trim();
+	const val = norm(arg.val), txt = norm(arg.txt);
+	const attrs = ['data-value', 'data-val', 'data-v', 'data-key', 'data-id', 'value'];
+	const valOf = (el) => {
+		for (const a of attrs) {
+			const v = el.getAttribute(a);
+			if (v !== null && v !== '') return v;
+		}
+		return norm(el.innerText);
+	};
+	const hiddenAncestor = (el) => {
+		let cur = el;
+		while (cur && cur.nodeType === 1) {
+			const cs = getComputedStyle(cur);
+			if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return true;
+			cur = cur.parentElement;
+		}
+		return false;
+	};
+	const visible = (el) => {
+		if (!el) return false;
+		const r = el.getBoundingClientRect();
+		if (!(r.width > 0 && r.height > 0)) return false;
+		return !hiddenAncestor(el);
+	};
+	const triggerEl = arg.trigger ? document.querySelector(arg.trigger) : null;
+	let root = null;
+	if (triggerEl) {
+		let cur = triggerEl.parentElement, depth = 0;
+		while (cur && cur !== document.body && depth < 4) {
+			const cs = getComputedStyle(cur);
+			if (cs.position === 'relative' || cs.position === 'absolute' || cs.position === 'fixed') { root = cur; break; }
+			cur = cur.parentElement; depth++;
+		}
+		if (!root) root = triggerEl.parentElement;
+	}
+	const explicit = '[role=option],[role=menuitem],[role=treeitem],li,dd,option,.el-select-dropdown__item,.ant-select-item-option,.item,.option,.opt';
+	const bare = 'span,a,p,div';
+	const baseFilter = (el) => visible(el) && norm(el.innerText).length > 0 && norm(el.innerText).length <= 80;
+	const explicitEls = Array.from(document.querySelectorAll(explicit)).filter(baseFilter);
+	const rootHasOption = !!root && explicitEls.some((el) => root.contains(el) && el !== triggerEl);
+	const inPopup = (el) => {
+		if (!root || el === triggerEl) return false;
+		if (root.contains(el)) return true;
+		return !rootHasOption && visible(el);
+	};
+	const bareEls = Array.from(document.querySelectorAll(bare)).filter((el) => baseFilter(el) && inPopup(el));
+	const cands = explicitEls.concat(bareEls);
+	let hit = null;
+	if (arg.sel) {
+		try {
+			const direct = document.querySelector(arg.sel);
+			const small = direct && norm(direct.innerText).length <= 80;
+			if (direct && visible(direct) && small &&
+				(val === '' || valOf(direct) === val || norm(direct.innerText) === txt || norm(direct.innerText).includes(txt))) {
+				hit = direct;
+			}
+		} catch (e) {}
+	}
+	if (!hit) {
+		const find = (pred) => cands.find((el) => visible(el) && pred(el));
+		hit = find((el) => txt !== '' && norm(el.innerText) === txt) ||
+		      find((el) => val !== '' && valOf(el) === val) ||
+		      find((el) => txt !== '' && norm(el.innerText).includes(txt));
+	}
+	if (!hit) return '';
+	const rect = hit.getBoundingClientRect();
+	const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+	const mk = (type, Ctor, extra) => new Ctor(type, Object.assign({bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy}, extra || {}));
+	hit.dispatchEvent(mk('pointerdown', PointerEvent));
+	hit.dispatchEvent(mk('mousedown', MouseEvent));
+	hit.dispatchEvent(mk('pointerup', PointerEvent));
+	hit.dispatchEvent(mk('mouseup', MouseEvent));
+	hit.dispatchEvent(mk('click', MouseEvent));
+	return norm(hit.innerText) || valOf(hit);
+}`
 
 func sleepContext(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
