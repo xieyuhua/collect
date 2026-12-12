@@ -11,3 +11,6 @@ _backup/
 tools/
 *.ps1
 
+.e2e_profile/
+.e2e_pw_profile/
+.e2e_sid

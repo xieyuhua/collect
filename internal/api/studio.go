@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -54,7 +55,8 @@ func (s *Server) studioIngest(c *gin.Context) {
 		Diag     []browser.DiagItem   `json:"diag"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
-		failMsg(c, "上报数据格式错误: "+err.Error())
+		// 返回 400：客户端据此判定上报失败，而不是被当作成功清空缓冲。
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "上报数据格式错误: " + err.Error()})
 		return
 	}
 	na, nr, err := s.Studio.Ingest(c.Param("id"), studio.ExternalIngest{

@@ -8,7 +8,9 @@
   if (window.__recExtInstalled) return;
   window.__recExtInstalled = true;
 
-  let enabled = false;
+  // enabled=null 表示「状态未知」：此时录制的事件先缓冲，
+  // 等 background 返回真实状态后再决定是丢弃还是补发，避免开头几步丢失。
+  let enabled = null;
   const buffer = [];
 
   // 元素选择器：与平台录制器 cpath 保持一致
@@ -37,15 +39,64 @@
     } catch (e) { return ''; }
   }
 
+  // framePath 计算当前文档所在的 iframe 选择器路径（供平台回放时逐层进入）。
+  // 跨域 iframe 无法读取父文档，此时返回空（回放时靠自动 iframe 探测兜底）。
+  function framePath() {
+    try {
+      const parts = [];
+      let win = window;
+      while (win !== win.top) {
+        let fe = null;
+        try { fe = win.frameElement; } catch (e) { return ''; }
+        if (!fe) return '';
+        let sel = '';
+        if (fe.id) sel = '#' + CSS.escape(fe.id);
+        else if (fe.name) sel = 'iframe[name="' + String(fe.name).replace(/"/g, '\\"') + '"]';
+        else {
+          const p = fe.parentElement;
+          const same = p ? Array.prototype.filter.call(p.children, (c) => c.tagName === 'IFRAME') : [];
+          const idx = same.indexOf(fe) + 1;
+          sel = 'iframe:nth-of-type(' + (idx || 1) + ')';
+        }
+        parts.unshift(sel);
+        win = win.parent;
+      }
+      return parts.join(' >> ');
+    } catch (e) { return ''; }
+  }
+
   function info(el) {
     const txt = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').trim().slice(0, 80);
-    return { selector: cpath(el), text: txt, url: location.href, at: Date.now(), frame: self !== top ? 'iframe' : '' };
+    const o = { selector: cpath(el), text: txt, url: location.href, at: Date.now() };
+    const fp = framePath();
+    if (fp) o.frame = fp;
+    return o;
+  }
+
+  function send(o) {
+    chrome.runtime.sendMessage({ type: 'rec-action', action: o }).catch(() => {});
   }
 
   function push(o) {
-    if (!enabled) return;
-    buffer.push(o);
-    chrome.runtime.sendMessage({ type: 'rec-action', action: o }).catch(() => {});
+    if (enabled === false) return;      // 明确关闭：丢弃
+    if (enabled === null) {             // 状态未知：先缓冲
+      if (buffer.length < 300) buffer.push(o);
+      return;
+    }
+    send(o);
+  }
+
+  // 状态确定后：开启则补发缓冲，关闭则清空
+  function applyEnabled(v) {
+    const next = !!v;
+    if (enabled === next) return;
+    enabled = next;
+    if (next) {
+      for (const o of buffer) send(o);
+      buffer.length = 0;
+    } else {
+      buffer.length = 0;
+    }
   }
 
   function textInputLike(el) {
@@ -68,19 +119,22 @@
   let suppressEl = null, suppressUntil = 0;
 
   document.addEventListener('click', (ev) => {
-    if (!enabled) return;
+    if (enabled === false) return;
     let el = ev.target;
     if (!el || el.nodeType !== 1) return;
     if (suppressEl && Date.now() < suppressUntil && (el === suppressEl || suppressEl.contains(el))) return;
     if (textInputLike(el)) return;
     el = el.closest('button,a,[role=button],[role=option],input,select,textarea,label,li,dd,option,td,th,img,span,i') || el;
     const o = info(el);
-    o.type = 'click'; o.x = ev.clientX; o.y = ev.clientY;
+    o.type = 'click';
+    // 坐标取整：服务端字段是 int64（float64 亦可，但取整更稳）
+    o.x = Math.round(ev.clientX || 0);
+    o.y = Math.round(ev.clientY || 0);
     push(o);
   }, true);
 
   document.addEventListener('mousedown', (ev) => {
-    if (!enabled) return;
+    if (enabled === false) return;
     const el = ev.target;
     if (!el || el.nodeType !== 1) return;
     if (!optionLooksLike(el)) return;
@@ -104,7 +158,7 @@
 
   let timer = null;
   document.addEventListener('input', (ev) => {
-    if (!enabled) return;
+    if (enabled === false) return;
     const el = ev.target;
     if (!el || !el.tagName) return;
     const tag = el.tagName.toLowerCase();
@@ -116,7 +170,7 @@
   }, true);
 
   document.addEventListener('change', (ev) => {
-    if (!enabled) return;
+    if (enabled === false) return;
     const el = ev.target;
     if (!el || !el.tagName) return;
     const tag = el.tagName.toLowerCase();
@@ -127,7 +181,7 @@
   }, true);
 
   document.addEventListener('keydown', (ev) => {
-    if (!enabled) return;
+    if (enabled === false) return;
     if (ev.key === 'Enter' || ev.key === 'Tab') {
       const o = info(ev.target);
       o.type = 'press'; o.key = ev.key;
@@ -135,79 +189,32 @@
     }
   }, true);
 
-  // ---- Hook fetch / XHR 以拿到响应体（webRequest 无法读取 body）----
-  const origFetch = window.fetch;
-  if (origFetch) {
-    window.fetch = async function (...args) {
-      const res = await origFetch.apply(this, args);
-      try {
-        if (enabled && res && res.clone) {
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('json')) {
-            const clone = res.clone();
-            clone.text().then((body) => {
-              if (!body || body.length > 2_000_000) return;
-              const req = (args[0] && typeof args[0] === 'object' && args[0].url) ? args[0] : { url: args[0] };
-              chrome.runtime.sendMessage({
-                type: 'rec-fetch',
-                request: {
-                  id: 'f' + Date.now() + Math.random().toString(36).slice(2, 7),
-                  seq: 0, method: (req.method || 'GET').toUpperCase(), url: String(req.url || ''),
-                  resource_type: 'fetch', req_headers: [], req_body: typeof args[1] === 'object' && args[1] && args[1].body ? String(args[1].body) : '',
-                  started_at: new Date().toISOString(), status: res.status, resp_headers: {},
-                  resp_body: body, is_json: true, size: body.length, mime_type: ct,
-                },
-              }).catch(() => {});
-            }).catch(() => {});
-          }
-        }
-      } catch (e) {}
-      return res;
-    };
-  }
-
-  const OrigXHR = window.XMLHttpRequest;
-  if (OrigXHR) {
-    const open = OrigXHR.prototype.open;
-    const send = OrigXHR.prototype.send;
-    OrigXHR.prototype.open = function (method, url) {
-      this.__rec = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
-      return open.apply(this, arguments);
-    };
-    OrigXHR.prototype.send = function (body) {
-      if (enabled && this.__rec) {
-        this.addEventListener('load', () => {
-          try {
-            const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
-            if (!ct.includes('json')) return;
-            const text = this.responseText || '';
-            if (!text || text.length > 2_000_000) return;
-            chrome.runtime.sendMessage({
-              type: 'rec-fetch',
-              request: {
-                id: 'x' + Date.now() + Math.random().toString(36).slice(2, 7),
-                seq: 0, method: this.__rec.method, url: this.__rec.url,
-                resource_type: 'xhr', req_headers: [], req_body: body ? String(body) : '',
-                started_at: new Date().toISOString(), status: this.status, resp_headers: {},
-                resp_body: text, is_json: true, size: text.length, mime_type: ct,
-              },
-            }).catch(() => {});
-          } catch (e) {}
-        });
-      }
-      return send.apply(this, arguments);
-    };
-  }
+  // ---- 接收主世界 hook 的捕获结果 ----
+  // 主世界脚本（hook_main.js）能真正拦截页面 fetch/XHR 并读取响应体，
+  // 通过 window.postMessage 发过来；这里校验来源后转给 background。
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window) return;
+    const d = ev.data;
+    if (!d || !d.__recCapture || !d.request) return;
+    if (enabled !== true) return;
+    chrome.runtime.sendMessage({ type: 'rec-fetch', request: d.request }).catch(() => {});
+  }, false);
 
   // 接收 background / popup 的开关控制
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg && msg.type === 'rec-state') { enabled = !!msg.enabled; if (sendResponse) sendResponse({ ok: true }); }
-    if (msg && msg.type === 'get-state') { sendResponse({ enabled, buffered: buffer.length }); }
+    if (msg && msg.type === 'rec-state') {
+      applyEnabled(msg.enabled);
+      if (sendResponse) sendResponse({ ok: true });
+    }
+    if (msg && msg.type === 'get-state') {
+      sendResponse({ enabled: !!enabled, buffered: buffer.length });
+      return;
+    }
     return true;
   });
 
-  // 主动向 background 查询当前状态
-  chrome.runtime.sendMessage({ type: 'get-state' }).then((r) => {
-    if (r && r.enabled) enabled = true;
-  }).catch(() => {});
+  // 主动向 background 查询当前状态（拿到后补发缓冲）
+  chrome.runtime.sendMessage({ type: 'get-state' })
+    .then((r) => { if (r && typeof r.enabled === 'boolean') applyEnabled(r.enabled); })
+    .catch(() => { applyEnabled(false); });
 })();
